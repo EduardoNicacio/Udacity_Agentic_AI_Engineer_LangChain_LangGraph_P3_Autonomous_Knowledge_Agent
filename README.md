@@ -2,20 +2,23 @@
 
 LangGraph-powered multi-agent decision system for customer support automation, built for **CultPass** - a cultural experience subscription platform.
 
-Tickets flow through a 4-agent pipeline: classification, knowledge-base resolution (RAG), and either automated resolution or structured escalation to human support - with long-term memory accumulating across sessions.
+Tickets flow through a 5-agent pipeline: classification, support tool invocation, knowledge-base resolution (RAG), and either automated resolution or structured escalation to human support - with long-term memory accumulating across sessions.
 
 ## Architecture
 
 ```txt
-START → Supervisor (entry) → Classifier → Resolver
-    → confidence >= 0.6 → Supervisor (exit) → END
-    → confidence <  0.6 → Escalation → Supervisor (exit) → END
+START → Supervisor (entry, load memory) → Classifier
+    → routing_label = 'escalation' → Escalation → Supervisor (exit) → END
+    → routing_label = 'resolver'   → SupportTools → Resolver
+        → confidence >= 0.6 → Supervisor (exit) → END
+        → confidence <  0.6 → Escalation → Supervisor (exit) → END
 ```
 
 | Agent | Role |
 | :--- | :--- |
 | **SupervisorAgent** | Entry/exit node. Loads long-term memory at start, composes final response and writes memory on completion. |
 | **ClassifierAgent** | Assigns category (billing, account, technical, subscription, content, onboarding), urgency, and routing label via LLM structured output. |
+| **SupportToolsAgent** | Invokes `account_lookup` (billing/account tickets) and `process_refund` (refund requests) MCP tools; records results in state. |
 | **ResolverAgent** | Searches knowledge base via MCP tool, generates response, computes confidence score (0.0–1.0). Resolves if >= 0.6, escalates otherwise. |
 | **EscalationAgent** | Generates structured escalation summary with reason, priority, customer context, and suggested actions for human handoff. |
 
@@ -26,8 +29,8 @@ All database access goes through FastMCP tool servers via `langchain-mcp-adapter
 | Tool | Description |
 | :--- | :--- |
 | `account_lookup` | Queries CultPass external DB for user profile + subscription data; cross-references UDA-Hub for open tickets. |
-| `refund_tool` | Validates ticket status, processes refund, logs to RefundAction table. |
-| `kb_search` | Searches Knowledge table via keyword/tag/content matching with minimum score threshold (>= 4). |
+| `process_refund` | Validates ticket status, processes refund, logs to RefundAction table. |
+| `kb_search` | Searches Knowledge table via keyword/tag/content matching with stemming and phrase matching; returns top 3 articles with score >= 6. |
 | `read_memory` / `write_memory` | Reads/writes ConversationMemory records for cross-session context. |
 
 ## Knowledge Base
@@ -80,31 +83,35 @@ Enter a ticket ID (or press Enter for default), then type a customer issue. The 
 python -m pytest tests/ -v
 ```
 
-26 tests across 4 modules, all using mocks (no live LLM calls):
+46 tests across 6 modules, all using mocks (no live LLM calls):
 
 | Module | Tests | Coverage |
 | :--- | :--- | :--- |
 | `test_classifier.py` | 9 | 6 categories + escalation routing + empty input + LLM failure fallback |
 | `test_resolver.py` | 6 | Article matching, escalation on no match, tool results, empty input, low confidence, memory context |
-| `test_tools.py` | 6 | account_lookup (email/id/not found/no input) + refund_tool (invalid ticket/negative amount) |
-| `test_workflow.py` | 5 | End-to-end: resolved ticket, escalated ticket, state shape, billing, agent trace order |
+| `test_tools.py` | 6 | account_lookup (email/id/not found/no input) + refund tool (invalid ticket/negative amount) |
+| `test_workflow.py` | 8 | End-to-end: resolved ticket, escalated ticket, state shape, billing, agent trace order, tool results, support tools, structured logs |
+| `test_kb_search.py` | 10 | Integration tests against the real DB across all 6 categories, score validation, max results, no-match empty |
+| `test_mcp_compat.py` | 7 | Regression tests for async-safe MCP tool invocation and content-block unwrapping |
 
 ## Demo Test Cases
 
+Verified end-to-end with live LLM + MCP tool servers:
+
 | Ticket | Path | Outcome |
 | :--- | :--- | :--- |
-| "I was charged twice for my subscription" | Classifier → Resolver → Resolve | Confidence 0.75, resolved |
-| "I can't log in, forgot my password" | Classifier → Resolver → Resolve | Confidence 0.9, resolved |
-| "How do I reserve a spot for an event?" | Classifier → Resolver → Resolve | Confidence 0.9, resolved |
-| "My pet giraffe ate my phone" | Classifier → Resolver → Escalation | Confidence 0.0, escalated |
+| "How do I reserve a spot for an event?" | Supervisor → Classifier → SupportTools → Resolver → Supervisor | Resolved, confidence 0.9, article "How to Reserve a Spot for an Event" |
+| "I can't log in, forgot my password" | Supervisor → Classifier → SupportTools → Resolver → Supervisor | Resolved, confidence 0.9, article "How to Handle Login Issues?" |
+| "I was charged twice for my subscription" | Supervisor → Classifier → Escalation → Supervisor | Escalated (classifier routes financial disputes to human review), priority high |
+| "My pet giraffe ate my phone" | Supervisor → Classifier → SupportTools → Resolver → Escalation → Supervisor | Escalated, low confidence (no relevant article) |
 
 ## Project Structure
 
 ```txt
 solution/
 ├── agentic/
-│   ├── agents/          # 4 agent modules (supervisor, classifier, resolver, escalation)
-│   ├── tools/           # 4 MCP tool servers (account_lookup, refund, kb_search, memory)
+│   ├── agents/          # 5 agent modules (supervisor, classifier, support_tools, resolver, escalation)
+│   ├── tools/           # 4 MCP tool servers (account_lookup, refund, kb_search, memory) + mcp_compat.py
 │   ├── design/
 │   │   └── architecture.md
 │   └── workflow.py      # StateGraph built from scratch
@@ -112,7 +119,7 @@ solution/
 │   ├── core/            # udahub.db (seeded by notebook)
 │   ├── external/        # cultpass.db + cultpass_articles.jsonl (seeded by notebook)
 │   └── models/          # SQLAlchemy models for both databases
-├── tests/               # 26 mocked tests
+├── tests/               # 46 tests (mocked + DB integration)
 ├── 01_external_db_setup.ipynb
 ├── 02_core_db_setup.ipynb
 ├── 03_agentic_app.py

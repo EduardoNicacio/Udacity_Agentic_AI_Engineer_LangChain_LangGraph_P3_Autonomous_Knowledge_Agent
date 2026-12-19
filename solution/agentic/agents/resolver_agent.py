@@ -26,6 +26,7 @@ from langchain_openai import ChatOpenAI
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_mcp_adapters.sessions import StdioConnection
+from agentic.tools.mcp_compat import invoke_tool
 from utils import log_agent_step
 
 
@@ -154,7 +155,7 @@ def resolver_node(state: dict) -> dict:
     if kb_tools:
         try:
             kb_tool = kb_tools[0]
-            matches = kb_tool.invoke({"ticket_text": ticket_text, "category": category})
+            matches = invoke_tool(kb_tool, {"ticket_text": ticket_text, "category": category})
             if not isinstance(matches, list):
                 matches = []
         except Exception:

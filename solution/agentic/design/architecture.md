@@ -218,6 +218,10 @@ Every agent step emits a single JSON line to stdout.
 
 ## Tool Specifications
 
+### MCP invocation compatibility (`mcp_compat.py`)
+
+All agents call MCP tools through `agentic/tools/mcp_compat.py` (`invoke_tool`). Since `langchain-mcp-adapters` >= 0.3.0 returns async-only `StructuredTool` objects, a sync `.invoke()` raises `NotImplementedError`; `invoke_tool` catches it and falls back to `ainvoke` (running on an event loop, or a worker thread when one is already active). It also unwraps MCP content blocks (`[{"type": "text", "text": "<json>"}]`) into plain dicts/lists so node code always receives structured data. Direct (non-MCP) tools pass through unchanged.
+
 ### account_lookup
 
 | Property | Value |
@@ -284,7 +288,9 @@ solution/
 │   │   ├── account_lookup_tool.py
 │   │   ├── refund_tool.py
 │   │   ├── kb_search_tool.py
-│   │   └── memory_tool.py
+│   │   ├── memory_tool.py
+│   │   ├── direct_tools.py
+│   │   └── mcp_compat.py
 │   └── workflow.py
 ├── data/
 │   ├── core/
@@ -302,7 +308,8 @@ solution/
 │   ├── test_resolver.py
 │   ├── test_tools.py
 │   ├── test_workflow.py
-│   └── test_kb_search.py
+│   ├── test_kb_search.py
+│   └── test_mcp_compat.py
 ├── 01_external_db_setup.ipynb
 ├── 02_core_db_setup.ipynb
 ├── 03_agentic_app.ipynb

@@ -20,6 +20,7 @@ from langchain_core.messages import AIMessage
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_mcp_adapters.sessions import StdioConnection
+from agentic.tools.mcp_compat import invoke_tool
 from utils import log_agent_step
 
 
@@ -120,7 +121,7 @@ def supervisor_node(state: dict) -> dict:
     if memory_tools:
         try:
             read_tool = memory_tools[0]
-            memories = read_tool.invoke({
+            memories = invoke_tool(read_tool, {
                 "category": category or "unknown",
                 "ticket_text": ticket_text,
                 "limit": 5,
@@ -192,7 +193,7 @@ def supervisor_final_node(state: dict) -> dict:
         if memory_tools and len(memory_tools) > 1:
             try:
                 write_tool = memory_tools[1]
-                write_tool.invoke({
+                invoke_tool(write_tool, {
                     "ticket_id": ticket_id,
                     "summary": summary,
                     "category": category,

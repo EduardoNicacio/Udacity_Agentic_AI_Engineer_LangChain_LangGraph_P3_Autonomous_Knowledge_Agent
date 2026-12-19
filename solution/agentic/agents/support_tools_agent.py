@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_mcp_adapters.sessions import StdioConnection
+from agentic.tools.mcp_compat import invoke_tool
 from utils import log_agent_step
 
 
@@ -133,7 +134,7 @@ def support_tools_node(state: dict) -> dict:
     if category == "billing" and user_email:
         if "account_lookup" in tool_map:
             try:
-                result = tool_map["account_lookup"].invoke({"email": user_email})
+                result = invoke_tool(tool_map["account_lookup"], {"email": user_email})
                 tool_results.append({
                     "tool": "account_lookup",
                     "input": {"email": user_email},
@@ -151,7 +152,7 @@ def support_tools_node(state: dict) -> dict:
         if "process_refund" in tool_map:
             try:
                 refund_input = {"ticket_id": ticket_id, "reason": ticket_text[:500]}
-                result = tool_map["process_refund"].invoke(refund_input)
+                result = invoke_tool(tool_map["process_refund"], refund_input)
                 tool_results.append({
                     "tool": "process_refund",
                     "input": refund_input,
