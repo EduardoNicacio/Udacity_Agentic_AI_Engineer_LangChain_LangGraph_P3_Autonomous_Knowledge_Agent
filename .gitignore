@@ -23,6 +23,7 @@ share/
 pyvenv.cfg
 
 # IDE
+.github/
 .vscode/
 .idea/
 *.swp
