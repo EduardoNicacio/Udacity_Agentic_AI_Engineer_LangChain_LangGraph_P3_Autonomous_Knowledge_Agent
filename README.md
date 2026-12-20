@@ -77,13 +77,19 @@ python 03_agentic_app.py
 
 Enter a ticket ID (or press Enter for default), then type a customer issue. The agent will classify it, search the knowledge base, and either resolve or escalate.
 
+## Memory
+
+- **Short-term (session)**: `chat_interface` uses **one stable `thread_id` per session**; every customer turn is appended to `state["messages"]` (reducer `operator.add`). The classifier, resolver, and escalation agents receive earlier turns via `format_conversation()`, so follow-ups like *"it still doesn't work"* are understood in context (notebook Demo 3).
+- **Long-term (cross-session)**: the supervisor reads `ConversationMemory` for the `customer_id` at session entry (before classification, via customer-scoped recency). If a customer previously escalated the **same category**, `route_by_label` overrides the classifier and routes straight to a human (notebook Demo 5, `memory_override: true`).
+- **Inspectable**: `graph.get_state(config)` / `graph.get_state_history(config)` expose messages, `tool_results`, and every checkpoint (notebook Demo 6).
+
 ## Testing
 
 ```bash
 python -m pytest tests/ -v
 ```
 
-46 tests across 6 modules, all using mocks (no live LLM calls):
+56 tests across 7 modules, all using mocks (no live LLM calls):
 
 | Module | Tests | Coverage |
 | :--- | :--- | :--- |
@@ -93,10 +99,11 @@ python -m pytest tests/ -v
 | `test_workflow.py` | 8 | End-to-end: resolved ticket, escalated ticket, state shape, billing, agent trace order, tool results, support tools, structured logs |
 | `test_kb_search.py` | 10 | Integration tests against the real DB across all 6 categories, score validation, max results, no-match empty |
 | `test_mcp_compat.py` | 7 | Regression tests for async-safe MCP tool invocation and content-block unwrapping |
+| `test_memory_context.py` | 10 | `format_conversation` history, single stable thread_id in `chat_interface`, memory routing override, customer-scoped `read_memory` |
 
 ## Demo Test Cases
 
-Verified end-to-end with live LLM + MCP tool servers:
+Verified end-to-end with live LLM + MCP tool servers (saved in `03_agentic_app.ipynb`):
 
 | Ticket | Path | Outcome |
 | :--- | :--- | :--- |
@@ -104,6 +111,8 @@ Verified end-to-end with live LLM + MCP tool servers:
 | "I can't log in, forgot my password" | Supervisor → Classifier → SupportTools → Resolver → Supervisor | Resolved, confidence 0.9, article "How to Handle Login Issues?" |
 | "I was charged twice for my subscription" | Supervisor → Classifier → Escalation → Supervisor | Escalated (classifier routes financial disputes to human review), priority high |
 | "My pet giraffe ate my phone" | Supervisor → Classifier → SupportTools → Resolver → Escalation → Supervisor | Escalated, low confidence (no relevant article) |
+| Turn 1 "How do I reset my password?" → Turn 2 "It still doesn't work after I tried that" (same thread) | Supervisor → Classifier → Escalation → Supervisor | Same `thread_id` both turns; state holds 4 messages; turn 2 classified `account` from turn 1's context |
+| Returning customer `angry@example.com`, billing ticket (new session) | Supervisor (memory read) → Classifier → Escalation (memory override) | `memory_count > 0`; classifier said resolver, `memory_override: true` routed to escalation |
 
 ## Project Structure
 
@@ -119,7 +128,7 @@ solution/
 │   ├── core/            # udahub.db (seeded by notebook)
 │   ├── external/        # cultpass.db + cultpass_articles.jsonl (seeded by notebook)
 │   └── models/          # SQLAlchemy models for both databases
-├── tests/               # 46 tests (mocked + DB integration)
+├── tests/               # 56 tests (mocked + DB integration)
 ├── 01_external_db_setup.ipynb
 ├── 02_core_db_setup.ipynb
 ├── 03_agentic_app.py

@@ -183,7 +183,7 @@ The confidence score is assigned by the LLM in the ResolverAgent.
 | **Contents** | Message history (append-only via `operator.add`), intermediate agent outputs |
 | **Access** | Automatic via state in workflow nodes |
 | **Lifetime** | Duration of one session |
-| **Multi-turn** | Each turn uses a unique thread_id; state is preserved via checkpointer |
+| **Multi-turn** | One stable `thread_id` per session; each turn appends to `state["messages"]` via the reducer; agents read earlier turns through `format_conversation()` |
 
 ### Long-Term Memory (Cross-Session)
 
@@ -193,8 +193,9 @@ The confidence score is assigned by the LLM in the ResolverAgent.
 | **Schema** | memory_id, account_id, **customer_id**, ticket_id, summary, embedding, category, resolution_type, created_at |
 | **Write trigger** | After successful resolution or escalation (in `supervisor_final_node`) |
 | **Read trigger** | At session start (in `supervisor_node`) |
-| **Retrieval method** | SQL LIKE queries on category + keyword overlap in summary, scoped by customer_id |
+| **Retrieval method** | Ordered: (1) category match when known, (2) customer-scoped recency at session entry (before classification), (3) keyword overlap fallback - all scoped by customer_id |
 | **Customer scoping** | All reads/writes filtered by customer_id (= user_email) |
+| **Decision influence** | `route_by_label` overrides the classifier when a prior memory matches the current category with `resolution_type=escalated` (logged as `memory_override: true`) |
 | **Limit** | Top 5 most relevant past interactions for the customer |
 
 ## Logging Strategy

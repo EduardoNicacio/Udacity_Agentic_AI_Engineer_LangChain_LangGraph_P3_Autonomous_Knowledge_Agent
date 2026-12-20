@@ -27,7 +27,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_mcp_adapters.sessions import StdioConnection
 from agentic.tools.mcp_compat import invoke_tool
-from utils import log_agent_step
+from utils import log_agent_step, format_conversation
 
 
 _BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -116,6 +116,9 @@ RESOLVER_PROMPT = ChatPromptTemplate.from_messages([
         "1. Does it directly address the issue? (0.0-0.4)\n"
         "2. Does it provide enough information to resolve? (0.0-0.3)\n"
         "3. Is the information specific enough for this scenario? (0.0-0.3)\n\n"
+        "The conversation history shows earlier turns in this session. If the current "
+        "message is a follow-up (e.g. 'it still doesn't work'), resolve the ORIGINAL "
+        "issue described in the history.\n\n"
         "Respond with a JSON object:\n"
         "{{\n"
         '  "selected_article": "exact title of the article you chose",\n'
@@ -124,7 +127,9 @@ RESOLVER_PROMPT = ChatPromptTemplate.from_messages([
         "}}\n\n"
         "Confidence should be a float between 0.0 and 1.0. Be honest — if no article is a good match, assign low confidence."
     ),
-    ("human", "Customer ticket: {ticket_text}"),
+    ("human", "Conversation so far:\n{conversation_history}\n\n"
+              "Customer memory (prior sessions): {memory_context}\n\n"
+              "Current customer ticket: {ticket_text}"),
 ])
 
 
@@ -134,6 +139,10 @@ def resolver_node(state: dict) -> dict:
     classification = state.get("classification", {})
     category = classification.get("category", "unknown") if classification else "unknown"
     memory = state.get("memory_context", [])
+    # Earlier turns in this session: used both to widen the KB search query
+    # (a follow-up like "it still doesn't work" has no keywords of its own)
+    # and to give the LLM the context of the original issue.
+    conversation_history = format_conversation(state)
 
     trace = state.get("agent_trace", [])
     result_trace = trace + ["resolver_node"]
@@ -150,12 +159,17 @@ def resolver_node(state: dict) -> dict:
             "agent_trace": result_trace,
         }
 
+    # Search the KB with the full session context, not just the latest message.
+    search_query = (
+        f"{conversation_history}\n{ticket_text}" if conversation_history else ticket_text
+    )
+
     matches = []
     kb_tools = _get_kb_search_tools()
     if kb_tools:
         try:
             kb_tool = kb_tools[0]
-            matches = invoke_tool(kb_tool, {"ticket_text": ticket_text, "category": category})
+            matches = invoke_tool(kb_tool, {"ticket_text": search_query, "category": category})
             if not isinstance(matches, list):
                 matches = []
         except Exception:
@@ -207,7 +221,9 @@ def resolver_node(state: dict) -> dict:
         chain = RESOLVER_PROMPT | llm
         result = chain.invoke({
             "articles_block": articles_block,
-            "ticket_text": ticket_text + (f"\nCustomer history: {mem_context}" if mem_context else ""),
+            "conversation_history": conversation_history or "(none - first message in this session)",
+            "memory_context": mem_context or "No prior history",
+            "ticket_text": ticket_text,
         })
 
         try:

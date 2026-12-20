@@ -21,6 +21,7 @@ Output (on state):
 
 from langchain_openai import ChatOpenAI
 from langchain_core.prompts import ChatPromptTemplate
+from utils import format_conversation
 
 
 ESCALATION_PROMPT = ChatPromptTemplate.from_messages([
@@ -34,7 +35,8 @@ ESCALATION_PROMPT = ChatPromptTemplate.from_messages([
         '- "customer_context": string with relevant customer info\n'
         '- "suggested_actions": array of strings with recommended next steps'
     ),
-    ("human", "Ticket: {ticket_text}\nCategory: {category}\nUrgency: {urgency}\n"
+    ("human", "Conversation so far:\n{conversation_history}\n\n"
+              "Current ticket: {ticket_text}\nCategory: {category}\nUrgency: {urgency}\n"
               "Resolution attempt confidence: {confidence}\n"
               "Resolution response: {resolution_response}\n"
               "Customer history: {customer_history}"),
@@ -63,10 +65,15 @@ def escalation_node(state: dict) -> dict:
                 summaries.append(f"[{rt}] {s}")
         customer_history = "; ".join(summaries)
 
+    # Earlier turns in this session, so a follow-up like "it still doesn't
+    # work" is escalated with the context of the original issue.
+    conversation_history = format_conversation(state) or "(none - first message in this session)"
+
     try:
         llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
         chain = ESCALATION_PROMPT | llm
         result = chain.invoke({
+            "conversation_history": conversation_history,
             "ticket_text": ticket_text,
             "category": category,
             "urgency": urgency,

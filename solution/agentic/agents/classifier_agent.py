@@ -19,7 +19,7 @@ Output (on state):
 from pydantic import BaseModel, Field
 from langchain_openai import ChatOpenAI
 from langchain_core.prompts import ChatPromptTemplate
-from utils import log_agent_step
+from utils import log_agent_step, format_conversation
 
 
 class ClassificationOutput(BaseModel):
@@ -47,9 +47,12 @@ CLASSIFIER_PROMPT = ChatPromptTemplate.from_messages([
         "Routing:\n"
         "- resolver: ticket can likely be answered from knowledge base\n"
         "- escalation: requires human intervention (financial disputes, security, account deletion)\n\n"
+        "The conversation history shows earlier turns in this session. Use it to interpret "
+        "follow-ups: a message like 'it still doesn't work' refers to the issue raised earlier.\n\n"
         "Return a JSON object with fields: category, urgency, routing_label."
     ),
-    ("human", "Ticket: {ticket_text}\nUser email: {user_email}"),
+    ("human", "Conversation so far:\n{conversation_history}\n\n"
+              "Current ticket: {ticket_text}\nUser email: {user_email}"),
 ])
 
 
@@ -57,6 +60,9 @@ def classifier_node(state: dict) -> dict:
     """Classify the incoming ticket and return a partial state update with classification."""
     ticket_text = state.get("ticket_text", "")
     user_email = state.get("user_email", "")
+    # Earlier turns in this session (empty on the first turn) so follow-ups
+    # like "it still doesn't work" are classified with their real context.
+    conversation_history = format_conversation(state) or "(none - first message in this session)"
 
     trace = state.get("agent_trace", [])
     result_trace = trace + ["classifier_node"]
@@ -75,7 +81,11 @@ def classifier_node(state: dict) -> dict:
         llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
         structured_llm = llm.with_structured_output(ClassificationOutput)
         chain = CLASSIFIER_PROMPT | structured_llm
-        result = chain.invoke({"ticket_text": ticket_text, "user_email": user_email})
+        result = chain.invoke({
+            "conversation_history": conversation_history,
+            "ticket_text": ticket_text,
+            "user_email": user_email,
+        })
         classification = {
             "category": result.category,
             "urgency": result.urgency,

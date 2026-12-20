@@ -55,15 +55,32 @@ def route_by_label(state: AgentState) -> str:
 
     If the classifier's routing_label is 'escalation', skip resolver and go
     directly to the escalation node. Otherwise proceed to support_tools -> resolver.
+
+    Long-term memory also influences this decision: if the customer previously
+    escalated a ticket in the SAME category, a repeat contact is routed straight
+    to escalation (no more automated loops for an issue that already needed a
+    human). The override is logged so demos can show memory changing the path.
     """
     classification = state.get("classification", {})
     routing_label = classification.get("routing_label", "resolver") if classification else "resolver"
+    category = classification.get("category", "") if classification else ""
+
+    memory_override = False
+    if routing_label != "escalation" and category:
+        for m in state.get("memory_context", []) or []:
+            if not isinstance(m, dict):
+                continue
+            if m.get("category") == category and m.get("resolution_type") == "escalated":
+                routing_label = "escalation"
+                memory_override = True
+                break
 
     log_agent_step(
         agent="router",
         action="classifier_routing",
         details={
             "routing_label": routing_label,
+            "memory_override": memory_override,
         },
         ticket_id=state.get("ticket_id", ""),
     )

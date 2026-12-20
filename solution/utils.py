@@ -66,6 +66,44 @@ def log_agent_step(agent: str, action: str, details: dict, ticket_id: str = ""):
     print(json.dumps(log_entry, default=str))
 
 
+def format_conversation(state: dict) -> str:
+    """Format prior turns from state['messages'] into a transcript for agent prompts.
+
+    Excludes the current turn's human message (it is passed separately as
+    ticket_text), so the result contains only EARLIER turns. This is what lets
+    agents understand follow-ups like "it still doesn't work".
+
+    Args:
+        state: Graph state containing 'messages' and 'ticket_text'.
+
+    Returns:
+        A transcript string like "Customer: ...\nAssistant: ...", or "" when
+        there is no prior context (first turn of a session).
+    """
+    messages = list(state.get("messages") or [])
+    ticket_text = state.get("ticket_text", "")
+
+    # Drop only the final human message when it is the current ticket, so an
+    # identical phrase typed earlier in the session is still kept as history.
+    for i in range(len(messages) - 1, -1, -1):
+        m = messages[i]
+        content = getattr(m, "content", "") or ""
+        if not isinstance(content, str):
+            content = str(content)
+        if getattr(m, "type", "") == "human" and content == ticket_text:
+            del messages[i]
+            break
+
+    lines = []
+    for m in messages:
+        content = getattr(m, "content", "") or ""
+        if not isinstance(content, str):
+            content = str(content)
+        role = "Customer" if getattr(m, "type", "") == "human" else "Assistant"
+        lines.append(f"{role}: {content}")
+    return "\n".join(lines)
+
+
 def parse_ticket_input(raw_text: str) -> dict:
     """Parse raw user input into ticket_text and optionally extract user_email.
 
@@ -91,12 +129,15 @@ def parse_ticket_input(raw_text: str) -> dict:
 def chat_interface(agent: CompiledStateGraph, ticket_id: str):
     """Interactive chat loop using the compiled agent graph.
 
-    Preserves conversation state across turns using the thread_id checkpointer.
-    Each turn appends new messages to the existing state rather than resetting it.
+    Short-term memory: ONE stable thread_id is used for the entire session, so
+    the checkpointer accumulates state across turns and each new customer
+    message is appended to state['messages'] via the message reducer. Agents
+    (classifier/resolver) read earlier turns from state['messages'] to
+    understand follow-ups like "it still doesn't work".
 
     Args:
         agent: Compiled LangGraph state graph.
-        ticket_id: Thread/ticket identifier for checkpointing.
+        ticket_id: Session identifier; becomes the single thread_id for all turns.
 
     Usage:
         from utils import chat_interface
@@ -105,12 +146,10 @@ def chat_interface(agent: CompiledStateGraph, ticket_id: str):
         chat_interface(graph, "ticket-123")
     """
     print(f"\n--- UDA-Hub Customer Support Agent ---")
-    print(f"Session: {ticket_id}")
+    print(f"Session: {ticket_id} (thread_id: {ticket_id})")
     print("Type your ticket or question. Type 'quit', 'exit', or 'q' to end.\n")
 
-    thread_counter = 0
-    current_thread_id = ticket_id
-
+    turn = 0
     while True:
         try:
             user_input = input("User: ")
@@ -122,15 +161,13 @@ def chat_interface(agent: CompiledStateGraph, ticket_id: str):
             print("Assistant: Goodbye!")
             break
 
+        turn += 1
         parsed = parse_ticket_input(user_input)
-        thread_counter += 1
-        current_thread_id = f"{ticket_id}-{thread_counter}"
 
-        # For multi-turn: on first turn, provide full initial state;
-        # on subsequent turns, the checkpointer (via thread_id) preserves prior state.
-        # We only need to supply the new message and ticket fields.
+        # One thread per session: the checkpointer preserves prior turns, and
+        # the reducer appends this message to state['messages'].
         state_update = {
-            "ticket_id": current_thread_id,
+            "ticket_id": ticket_id,
             "ticket_text": parsed["ticket_text"],
             "user_email": parsed["user_email"],
             "customer_id": parsed["user_email"],
@@ -145,7 +182,7 @@ def chat_interface(agent: CompiledStateGraph, ticket_id: str):
 
         config = {
             "configurable": {
-                "thread_id": current_thread_id,
+                "thread_id": ticket_id,
             }
         }
 

@@ -22,8 +22,16 @@ _STOP_WORDS = {"the", "a", "an", "is", "was", "to", "for", "of", "in", "it", "on
 def read_memory(category: str, ticket_text: str, limit: int = 5, account_id: str = "cultpass", customer_id: str = "") -> list[dict]:
     """Read past conversation memory by category and keyword overlap, scoped to a customer.
 
+    Read order:
+        1. Category match (only when a real category is known).
+        2. Customer-scoped recency: any recent memory for this customer. This is
+           the long-term memory read at session entry, before the ticket has
+           been classified, so it must not depend on category or keyword overlap.
+        3. Keyword overlap over summaries (fallback).
+
     Args:
-        category: The ticket category to filter memories by.
+        category: The ticket category to filter memories by ("" or "unknown"
+            before classification).
         ticket_text: The current ticket text for keyword matching.
         limit: Maximum number of memories to return.
         account_id: The account ID to scope the search to.
@@ -47,6 +55,17 @@ def read_memory(category: str, ticket_text: str, limit: int = 5, account_id: str
             if customer_id:
                 base_filters.append(udahub_models.ConversationMemory.customer_id == customer_id)
 
+            def _rows_to_dicts(rows):
+                return [{
+                    "memory_id": m.memory_id,
+                    "customer_id": m.customer_id,
+                    "summary": m.summary,
+                    "category": m.category,
+                    "resolution_type": m.resolution_type,
+                    "created_at": str(m.created_at),
+                } for m in rows]
+
+            # 1. Category match (only when the category is already known).
             if category and category != "unknown":
                 mems = session.query(udahub_models.ConversationMemory).filter(
                     *base_filters,
@@ -54,16 +73,21 @@ def read_memory(category: str, ticket_text: str, limit: int = 5, account_id: str
                 ).order_by(
                     udahub_models.ConversationMemory.created_at.desc()
                 ).limit(limit).all()
-                for m in mems:
-                    memories.append({
-                        "memory_id": m.memory_id,
-                        "customer_id": m.customer_id,
-                        "summary": m.summary,
-                        "category": m.category,
-                        "resolution_type": m.resolution_type,
-                        "created_at": str(m.created_at),
-                    })
+                memories.extend(_rows_to_dicts(mems))
 
+            # 2. Customer-scoped recency: a returning customer's recent history
+            #    is relevant even before we know the category (or when no
+            #    category/keyword filter matches). Skipped for keyword-only
+            #    account-wide reads where customer_id is empty.
+            if not memories and customer_id:
+                mems = session.query(udahub_models.ConversationMemory).filter(
+                    *base_filters,
+                ).order_by(
+                    udahub_models.ConversationMemory.created_at.desc()
+                ).limit(limit).all()
+                memories.extend(_rows_to_dicts(mems))
+
+            # 3. Keyword overlap over summaries (fallback).
             if not memories:
                 for kw in keywords:
                     mems = session.query(udahub_models.ConversationMemory).filter(
@@ -73,15 +97,7 @@ def read_memory(category: str, ticket_text: str, limit: int = 5, account_id: str
                         udahub_models.ConversationMemory.created_at.desc()
                     ).limit(limit).all()
                     if mems:
-                        for m in mems:
-                            memories.append({
-                                "memory_id": m.memory_id,
-                                "customer_id": m.customer_id,
-                                "summary": m.summary,
-                                "category": m.category,
-                                "resolution_type": m.resolution_type,
-                                "created_at": str(m.created_at),
-                            })
+                        memories.extend(_rows_to_dicts(mems))
                         break
     except Exception:
         pass
